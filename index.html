@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:">
+<title>Проверка фамилии</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f6fa;color:#131a2a;font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;padding:12px}
+main{max-width:620px;margin:0 auto;background:#fff;border-radius:22px;padding:22px;box-shadow:0 10px 40px rgba(20,30,60,.08)}
+h1{margin:0 0 6px;font-size:26px}
+p{color:#677086;margin:0 0 16px}
+input[type=text],input[type=password],input[type=search]{width:100%;font-size:19px;padding:15px 16px;border:1px solid #cfd3dc;border-radius:16px;background:#fff;color:inherit;-webkit-appearance:none}
+input:focus{outline:2px solid #2c5bcc;border-color:transparent}
+button{width:100%;margin-top:10px;font-size:18px;font-weight:700;padding:15px;border:0;border-radius:16px;background:#2c5bcc;color:#fff;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+button.link{background:none;color:#677086;font-weight:400;font-size:14px;padding:8px;text-decoration:underline}
+button.alt{background:#eef1f8;color:#2c5bcc}
+.box{margin-top:16px;border-radius:16px;padding:14px 16px;font-weight:700}
+.ok{background:#effbf3;color:#2f6f45}
+.no{background:#fff3f0;color:#a13b25}
+.warn{background:#fff6e5;color:#8a5300}
+[hidden]{display:none!important}
+
+ul{list-style:none;margin:12px 0 0;padding:0}
+li{border:1px solid #e8eaf0;border-left:6px solid #35a35a;background:#f9fafc;border-radius:14px;padding:12px 14px;margin-bottom:10px}
+li.new{border-left-color:#ee8a00;background:#fff8ec;border-color:#f6d9a6;border-left-color:#ee8a00}
+.fio{font-weight:700;font-size:17px;overflow-wrap:anywhere}
+.meta{color:#677086;font-size:14px;margin-top:2px}
+.badge{display:inline-block;margin-top:8px;font-size:13px;font-weight:700;border-radius:99px;padding:3px 10px;background:#dff5e6;color:#1f6b39}
+.new .badge{background:#ee8a00;color:#1f1300}
+.foot{margin-top:14px;text-align:center;font-size:13px;color:#8a92a5}
+</style>
+</head>
+<body>
+<main>
+<h1>Проверка фамилии</h1>
+
+<form id="lock" hidden>
+<p>Введите пароль доступа. Устройство запомнит его.</p>
+<input type="password" id="pw" placeholder="Пароль" autocomplete="current-password" aria-label="Пароль">
+<button id="enter">Войти</button>
+</form>
+
+<div id="app" hidden>
+<p>Введите фамилию или часть имени. Поиск работает по вхождению, без учета регистра и без различия между е и ё.</p>
+<form id="search">
+<input type="search" id="q" placeholder="Например, Иванова" autocomplete="off" aria-label="ФИО">
+<button>Найти</button>
+</form>
+<div id="count" class="box" hidden role="status"></div>
+<ul id="list"></ul>
+<button id="more" class="alt" hidden>Показать ещё</button>
+<div class="foot"><span id="info"></span><br><button id="forget" class="link" type="button">Забыть пароль на этом устройстве</button></div>
+</div>
+
+<div id="msg" class="box warn" role="status">Загружаем список…</div>
+</main>
+<script>
+const MAGIC=[78,83,83,49]; // формат файла: NSS1 + соль(16) + iv(12) + шифртекст
+async function deriveKey(pw,salt){
+  const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(pw.normalize('NFC')),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:600000},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+const pipe=async(bytes,stream)=>new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+async function decrypt(buf,pw){
+  if(!MAGIC.every((b,i)=>buf[i]===b))throw new Error('format');
+  const key=await deriveKey(pw,buf.slice(4,20));
+  const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:buf.slice(20,32)},key,buf.slice(32));
+  return JSON.parse(new TextDecoder().decode(await pipe(new Uint8Array(plain),new DecompressionStream('gzip'))));
+}
+
+const $=id=>document.getElementById(id);
+const KEY='surname-search-pw', PAGE=50;
+let file=null, rows=[], found=[], shown=0;
+const store={get(){try{return localStorage.getItem(KEY)}catch(e){return null}},
+  set(v){try{v===null?localStorage.removeItem(KEY):localStorage.setItem(KEY,v)}catch(e){}}};
+const norm=s=>s.toLowerCase().replace(/ё/g,'е').replace(/\s+/g,' ').trim();
+function say(t,cls){$('msg').hidden=!t;$('msg').textContent=t||'';$('msg').className='box '+(cls||'warn')}
+
+async function open_(pw){
+  const data=await decrypt(file,pw);
+  rows=data.rows.map(r=>({fio:r[0],city:r[1],rep:r[2],ok:r[3]===1,key:norm(r[0])}))
+    .sort((a,b)=>a.key.localeCompare(b.key,'ru'));
+  store.set(pw);
+  $('lock').hidden=true;$('app').hidden=false;say('');
+  $('info').textContent='Выгрузка от '+data.updated.split('-').reverse().join('.');
+}
+
+async function start(){
+  if(!window.crypto||!crypto.subtle||!window.DecompressionStream){say('Этот браузер устарел. Обновите его или откройте ссылку в другом.','no');return}
+  try{
+    const r=await fetch('data.bin?t='+Date.now(),{cache:'no-store'});
+    if(r.status===404){say('Список ещё не загружен.');return}
+    if(!r.ok)throw 0;
+    file=new Uint8Array(await r.arrayBuffer());
+  }catch(e){say('Не удалось загрузить список. Проверьте интернет и обновите страницу.','no');return}
+  const saved=store.get();
+  if(saved){try{await open_(saved);return}catch(e){store.set(null)}}
+  say('');$('lock').hidden=false;
+}
+
+$('lock').onsubmit=async e=>{
+  e.preventDefault();$('enter').disabled=true;say('Проверяем…');
+  try{await open_($('pw').value.trim());$('pw').value='';$('q').focus()}
+  catch(err){say('Пароль не подошёл.','no')}
+  $('enter').disabled=false;
+};
+
+function render(){
+  for(const r of found.slice(shown,shown+PAGE)){
+    const li=document.createElement('li');if(!r.ok)li.className='new';
+    const add=(cls,text)=>{const d=document.createElement('div');d.className=cls;d.textContent=text;li.append(d);return d};
+    add('fio',r.fio);
+    if(r.city)add('meta',r.city);
+    if(r.rep)add('meta','Медпред: '+r.rep);
+    const b=document.createElement('span');b.className='badge';
+    b.textContent=r.ok?'✓ Модерация пройдена':'⚠ Модерация не пройдена';li.append(b);
+    $('list').append(li);
+  }
+  shown=Math.min(found.length,shown+PAGE);
+  $('more').hidden=shown>=found.length;
+}
+
+function search(){
+  const q=norm($('q').value);
+  $('list').textContent='';$('more').hidden=true;shown=0;found=[];
+  const c=$('count');
+  if(q.length<2){c.hidden=!q;c.className='box warn';c.textContent='Введите минимум 2 буквы';return}
+  found=rows.filter(r=>r.key.includes(q));
+  // сначала те, у кого ФИО начинается с запроса
+  found=found.filter(r=>r.key.startsWith(q)).concat(found.filter(r=>!r.key.startsWith(q)));
+  c.hidden=found.length>0;c.className='box no';c.textContent='Не найдено';
+  render();
+}
+$('search').onsubmit=e=>{e.preventDefault();search();$('q').blur()};
+$('more').onclick=render;
+$('forget').onclick=()=>{store.set(null);location.reload()};
+start();
+</script>
+</body>
+</html>
