@@ -130,9 +130,11 @@ function search(){
   $('list').textContent='';$('more').hidden=true;shown=0;found=[];
   const c=$('count');
   if(q.length<2){c.hidden=!q;c.className='box warn';c.textContent='Введите минимум 2 буквы';return}
-  found=rows.filter(r=>r.key.includes(q));
-  // сначала те, у кого ФИО начинается с запроса
-  found=found.filter(r=>r.key.startsWith(q)).concat(found.filter(r=>!r.key.startsWith(q)));
+  // все слова запроса должны быть в ФИО, порядок не важен
+  const words=q.split(' ');
+  // сначала точное начало ФИО, затем совпадение с началом фамилии
+  const rank=r=>r.key.startsWith(q)?0:words.some(w=>r.key.startsWith(w))?1:2;
+  found=rows.filter(r=>words.every(w=>r.key.includes(w))).sort((a,b)=>rank(a)-rank(b));
   c.hidden=found.length>0;c.className='box no';c.textContent='Не найдено';
   render();
 }
